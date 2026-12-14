@@ -68,7 +68,7 @@ for YEAR in YEARS:
     print("="*60)
 
     # output directory
-    outdir = BASE_OUTDIR / f"{YEAR}_JunOct_0.25_deg"
+    outdir = BASE_OUTDIR / f"{YEAR}_JunOct_0.5_deg"
     outdir.mkdir(exist_ok=True, parents=True)
 
     # output files
