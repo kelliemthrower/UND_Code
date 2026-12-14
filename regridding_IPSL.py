@@ -1,13 +1,8 @@
 import gc
 import math
 import os
-import pickle
 from pathlib import Path
-import cartopy.crs as ccrs
-import cartopy.feature as cfeature
-import dask
 import matplotlib.pyplot as plt
-import netCDF4 as nc
 import numpy as np
 import pandas as pd
 import qtrack
@@ -211,7 +206,7 @@ for YEAR in YEARS:
             temporal_res=6.0
         )
 
-        print(f"[YEAR] Postprocessing")
+        print(f"[{YEAR}] Postprocessing")
         run_postprocessing(
             input_file=str(AEW_raw_save_file),
             curv_data_file=str(curv_file_out),
