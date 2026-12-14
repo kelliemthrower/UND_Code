@@ -59,7 +59,7 @@ _qt.radians = _super_safe_radians
 if "radians" in _qt.__dict__:
     _qt.__dict__["radians"] = _super_safe_radians
 
-print("✔ radians patch applied")
+print("radians patch applied")
 
 #•••••••••••••••••••••••••••••••••••••••••••••••
 # RUN YEARS
