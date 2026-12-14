@@ -226,7 +226,7 @@ for YEAR in YEARS:
         results_summary[YEAR]="SUCCESS"
 
     except Exception as exc:
-        print(f"[{YEAR}] ✘ FAILED: {exc}")
+        print(f"[{YEAR}] FAILED: {exc}")
         results_summary[YEAR]=f"FAILED {exc}"
 
     finally:
