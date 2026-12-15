@@ -4,194 +4,197 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 
-# Colormap
-colors = [
-    "#000000",
-    "#613915",
-    "#FFAFC8",
-    "#FFFFFF",
-    "#74D7EE",
-    "#E40303",
-    "#FF8C00",
-    "#FFED00",
-    "#008026",
-    "#004DFF",
-    "#750787",
-]
-pride = LinearSegmentedColormap.from_list("my_custom_map", colors, N=256)
+from pathlib import Path
+from matplotlib.colors import LinearSegmentedColormap
+import matplotlib.pyplot as plt
+import numpy as np
+import xarray as xr
 
-# --- 1. MPAS Settings ---
+# MPAS settings
 QTRACK_ROOT = Path("/glade/u/home/kthrower/code/MPAS/notebooks/test_qtrack_output")
+WIND_DIR = Path("/glade/derecho/scratch/zmoon/mpas-africa-regrid-test")
 
-# Map display label -> run directory name under QTRACK_ROOT
-# Add additional MPAS resolutions/experiments here as needed
 RUNS = {
-    "MPAS 1.0°": "2010_MJJAS_May15_Sep30_1.0_deg",
-    # "MPAS 0.25°": "2010_MJJAS_May15_Sep30_0.25_deg",
+    "MPAS 1.0°": {
+        "track_file": QTRACK_ROOT / "2010_MJJAS_May15_Sep30_1.0_deg" / "AEW_tracks_post_processed_2010_MJJAS_May15_Sep30.nc",
+        "wind_dir": WIND_DIR,
+    }
 }
 
 N_PHASES = 3
 titles = ["Initial Stage", "Middle Stage", "Late Stage"]
-LEVELS = np.linspace(0, 12, 21)  # Increase upper bound (e.g. 15) if MPAS winds exceed 12 m/s
+LEVELS = np.linspace(0, 15, 21)
+
+# Storm-centered composite grid (degrees relative to AEW center)
+BOX_HALF_WIDTH = 10.0  # +/- 10 degrees in zonal and meridional directions
+GRID_RES = 1.0         # Match your MPAS grid spacing (e.g., 1.0 deg)
+x_rel = np.arange(-BOX_HALF_WIDTH, BOX_HALF_WIDTH + GRID_RES, GRID_RES)
+y_rel = np.arange(-BOX_HALF_WIDTH, BOX_HALF_WIDTH + GRID_RES, GRID_RES)
+X, Y = np.meshgrid(x_rel, y_rel)
+ny, nx = len(y_rel), len(x_rel)
 
 fig, axes = plt.subplots(
     len(RUNS),
     N_PHASES,
     figsize=(15, 4.5 * len(RUNS)),
     constrained_layout=True,
-    squeeze=False,  # Keeps axes 2D even when len(RUNS) == 1
+    squeeze=False,
 )
 mappable = None
 
 # --- 2. Loop Over MPAS Runs ---
-for row, (LABEL, RUN_DIR) in enumerate(RUNS.items()):
-  print(f"\nProcessing {LABEL} ({RUN_DIR})")
+for row, (LABEL, cfg) in enumerate(RUNS.items()):
+    print(f"\nProcessing {LABEL}...")
+    ds_tracks = xr.open_dataset(cfg["track_file"])
 
-  wave_dir = QTRACK_ROOT / RUN_DIR / "AEW_wave_files"
-  wave_files = sorted(wave_dir.glob("wave_*.nc"))
+    # Load all daily uzonal and umeridional files for 2010 across the season
+    u_files = sorted(cfg["wind_dir"].glob("uzonal_isobaric_2010*.nc"))
+    v_files = sorted(cfg["wind_dir"].glob("umeridional_isobaric_2010*.nc"))
 
-  if not wave_files:
-    print(f"No wave files found in {wave_dir}")
-    continue
+    if not u_files or not v_files:
+        raise FileNotFoundError(f"No uzonal/umeridional files found in {cfg['wind_dir']}")
 
-  print(f"{LABEL}: found {len(wave_files)} wave files")
+    ds_u = xr.open_mfdataset(u_files, combine="by_coords")
+    ds_v = xr.open_mfdataset(v_files, combine="by_coords")
+    ds_wind = xr.merge([ds_u, ds_v])
 
-  u_sum, v_sum, valid_count = None, None, None
-  x, y = None, None
-  wave_total = 0
-
-  for f in wave_files:
-    with xr.open_dataset(f) as ds:
-      T = ds.sizes["time"]
-      if T < N_PHASES:
-        continue
-
-      # Auto-detect 700-hPa wind variable names in MPAS wave cutouts
-      if "u700" in ds and "v700" in ds:
-        u_da, v_da = ds["u700"], ds["v700"]
-      elif "uzonal_700" in ds and "umeridional_700" in ds:
-        u_da, v_da = ds["uzonal_700"], ds["umeridional_700"]
-      elif "uzonal_isobaric" in ds and "umeridional_isobaric" in ds:
-        u_da = ds["uzonal_isobaric"].sel(lev=700)
-        v_da = ds["umeridional_isobaric"].sel(lev=700)
-      else:
+    # Auto-detect 700-hPa wind variables
+    if "u700" in ds_wind and "v700" in ds_wind:
+        u_da, v_da = ds_wind["u700"], ds_wind["v700"]
+    elif "uzonal_700" in ds_wind and "umeridional_700" in ds_wind:
+        u_da, v_da = ds_wind["uzonal_700"], ds_wind["umeridional_700"]
+    elif "uzonal_isobaric" in ds_wind and "umeridional_isobaric" in ds_wind:
+        # Check vertical coordinate name ('lev', 'level', 'isobaricInhPa', etc.)
+        lev_name = [d for d in ds_wind["uzonal_isobaric"].dims if d not in ("time", "xtime", "lat", "latitude", "lon", "longitude")][0]
+        u_da = ds_wind["uzonal_isobaric"].sel({lev_name: 700})
+        v_da = ds_wind["umeridional_isobaric"].sel({lev_name: 700})
+    else:
         raise KeyError(
-            f"Could not find 700-hPa u/v variables in {f.name}. "
-            f"Available variables: {list(ds.data_vars)}"
+            f"Could not find 700-hPa u/v variables. Available: {list(ds_wind.data_vars)}"
         )
 
-      # Initialize grid & running accumulators from first valid wave
-      if u_sum is None:
-        x_name = "x" if "x" in ds.coords else "lon"
-        y_name = "y" if "y" in ds.coords else "lat"
-        x = ds[x_name].values
-        y = ds[y_name].values
-        ny, nx = len(y), len(x)
-        u_sum = np.zeros((N_PHASES, ny, nx), dtype=np.float64)
-        v_sum = np.zeros((N_PHASES, ny, nx), dtype=np.float64)
-        valid_count = np.zeros((N_PHASES, ny, nx), dtype=np.int64)
+    # Rename time dimension to 'time' if MPAS uses 'xtime' or 'Time'
+    for t_cand in ("xtime", "Time"):
+        if t_cand in u_da.dims and "time" not in u_da.dims:
+            u_da = u_da.rename({t_cand: "time"})
+            v_da = v_da.rename({t_cand: "time"})
 
-      edges = np.linspace(0, T, N_PHASES + 1).astype(int)
+    # Standardize coordinate names for interpolation
+    lon_name = "lon" if "lon" in u_da.coords else "longitude"
+    lat_name = "lat" if "lat" in u_da.coords else "latitude"
 
-      for phase in range(N_PHASES):
-        t0, t1 = edges[phase], edges[phase + 1]
-        if t1 <= t0:
-          continue
+    # Ensure wind longitudes match track longitudes (e.g., -180 to 180 vs 0 to 360)
+    if ds_tracks["AEW_lon"].min() < 0 and u_da[lon_name].max() > 180:
+        u_da = u_da.assign_coords({lon_name: ((u_da[lon_name] + 180) % 360) - 180}).sortby(lon_name)
+        v_da = v_da.assign_coords({lon_name: ((v_da[lon_name] + 180) % 360) - 180}).sortby(lon_name)
 
-        u_slice = u_da.isel(time=slice(t0, t1)).values
-        v_slice = v_da.isel(time=slice(t0, t1)).values
+    u_sum = np.zeros((N_PHASES, ny, nx), dtype=np.float64)
+    v_sum = np.zeros((N_PHASES, ny, nx), dtype=np.float64)
+    valid_count = np.zeros((N_PHASES, ny, nx), dtype=np.int64)
+    wave_total = 0
 
-        valid = ~np.isnan(u_slice) & ~np.isnan(v_slice)
-        u_sum[phase] += np.where(valid, u_slice, 0.0).sum(axis=0)
-        v_sum[phase] += np.where(valid, v_slice, 0.0).sum(axis=0)
-        valid_count[phase] += valid.sum(axis=0)
+    # Iterate over each tracked AEW system
+    for sys_idx in range(ds_tracks.sizes["system"]):
+        track = ds_tracks.isel(system=sys_idx)
+        
+        # Filter to timesteps where this wave actually exists (non-NaN center)
+        valid_t = ~np.isnan(track["AEW_lon"].values) & ~np.isnan(track["AEW_lat"].values)
+        track_valid = track.isel(time=valid_t)
+        
+        T = track_valid.sizes["time"]
+        if T < N_PHASES:
+            continue
 
-      wave_total += 1
+        edges = np.linspace(0, T, N_PHASES + 1).astype(int)
 
-  if u_sum is None or wave_total == 0:
-    print(f"No waves with >= {N_PHASES} timesteps for {LABEL}")
-    continue
+        for phase in range(N_PHASES):
+            t0, t1 = edges[phase], edges[phase + 1]
+            if t1 <= t0:
+                continue
 
-  with np.errstate(divide="ignore", invalid="ignore"):
-    u_mean = np.where(valid_count > 0, u_sum / valid_count, np.nan)
-    v_mean = np.where(valid_count > 0, v_sum / valid_count, np.nan)
+            for t_idx in range(t0, t1):
+                step = track_valid.isel(time=t_idx)
+                t_val = step["time"].values
+                c_lon = float(step["AEW_lon"].values)
+                c_lat = float(step["AEW_lat"].values)
 
-  x_uniform = np.linspace(x.min(), x.max(), len(x))
-  y_uniform = np.linspace(y.min(), y.max(), len(y))
-  X, Y = np.meshgrid(x_uniform, y_uniform)
+                if t_val not in u_da["time"].values:
+                    continue
 
-  # --- 3. Plot Lifecycle Phases ---
-  for phase in range(N_PHASES):
-    ax = axes[row, phase]
-    speed = np.hypot(u_mean[phase], v_mean[phase])
+                # Extract storm-centered cutout via bilinear interpolation
+                target_lons = xr.DataArray(c_lon + x_rel, dims="x_rel")
+                target_lats = xr.DataArray(c_lat + y_rel, dims="y_rel")
 
-    cf = ax.contourf(
-        X,
-        Y,
-        speed,
-        levels=LEVELS,
-        cmap=pride,
-        extend="max",
-    )
-    if mappable is None:
-      mappable = cf
+                u_cut = u_da.sel(time=t_val).interp({lon_name: target_lons, lat_name: target_lats}).values
+                v_cut = v_da.sel(time=t_val).interp({lon_name: target_lons, lat_name: target_lats}).values
 
-    ax.streamplot(
-        X,
-        Y,
-        u_mean[phase],
-        v_mean[phase],
-        color="white",
-        density=1.0,
-        linewidth=1.2,
-        arrowsize=1.2,
-    )
+                valid = ~np.isnan(u_cut) & ~np.isnan(v_cut)
+                u_sum[phase] += np.where(valid, u_cut, 0.0)
+                v_sum[phase] += np.where(valid, v_cut, 0.0)
+                valid_count[phase] += valid
 
-    iy, ix = np.unravel_index(np.nanargmax(speed), speed.shape)
-    ax.scatter(
-        X[iy, ix],
-        Y[iy, ix],
-        marker="*",
-        s=200,
-        color="white",
-        edgecolor="black",
-        zorder=5,
-    )
+        wave_total += 1
 
-    ax.axhline(0, color="k", linewidth=0.8)
-    ax.axvline(0, color="k", linewidth=0.8)
-    ax.set_xlim(x.min(), x.max())
-    ax.set_ylim(y.min(), y.max())
-    ax.set_aspect("equal", adjustable="box")
+    ds_tracks.close()
+    ds_wind.close()
 
-    if row == 0:
-      ax.set_title(titles[phase], fontsize=14, weight="bold")
-    if phase == 0:
-      ax.set_ylabel(
-          f"{LABEL} (N={wave_total})\nMeridional distance (deg)",
-          weight="bold",
-      )
-    if row == len(RUNS) - 1:
-      ax.set_xlabel("Zonal distance (deg)", weight="bold")
+    if wave_total == 0:
+        print(f"No waves with >= {N_PHASES} timesteps for {LABEL}")
+        continue
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u_mean = np.where(valid_count > 0, u_sum / valid_count, np.nan)
+        v_mean = np.where(valid_count > 0, v_sum / valid_count, np.nan)
+
+    # --- 3. Plot Lifecycle Phases ---
+    for phase in range(N_PHASES):
+        ax = axes[row, phase]
+        speed = np.hypot(u_mean[phase], v_mean[phase])
+
+        cf = ax.contourf(
+            X, Y, speed, levels=LEVELS, cmap=pride, extend="max"
+        )
+        if mappable is None:
+            mappable = cf
+
+        ax.streamplot(
+            X, Y, u_mean[phase], v_mean[phase],
+            color="white", density=1.0, linewidth=1.2, arrowsize=1.2
+        )
+
+        iy, ix = np.unravel_index(np.nanargmax(speed), speed.shape)
+        ax.scatter(
+            X[iy, ix], Y[iy, ix],
+            marker="*", s=200, color="white", edgecolor="black", zorder=5
+        )
+
+        ax.axhline(0, color="k", linewidth=0.8)
+        ax.axvline(0, color="k", linewidth=0.8)
+        ax.set_xlim(x_rel.min(), x_rel.max())
+        ax.set_ylim(y_rel.min(), y_rel.max())
+        ax.set_aspect("equal", adjustable="box")
+
+        if row == 0:
+            ax.set_title(titles[phase], fontsize=14, weight="bold")
+        if phase == 0:
+            ax.set_ylabel(
+                f"{LABEL} (N={wave_total})\nMeridional distance (deg)",
+                weight="bold",
+            )
+        if row == len(RUNS) - 1:
+            ax.set_xlabel("Zonal distance (deg)", weight="bold")
 
 cbar = fig.colorbar(
-    mappable,
-    ax=axes,
-    orientation="vertical",
-    shrink=0.9,
-    pad=0.02,
+    mappable, ax=axes, orientation="vertical", shrink=0.9, pad=0.02
 )
 cbar.set_label("700-hPa Wind Speed (m s$^{-1}$)", fontsize=12)
 
 plt.suptitle(
     "MPAS AEW Lifecycle Composite Structure (2010 MJJAS)",
-    fontsize=18,
-    weight="bold",
+    fontsize=18, weight="bold",
 )
-
 plt.savefig(
     "mpas_aew_lifecycle_composite_2010_MJJAS.png",
-    dpi=300,
-    bbox_inches="tight",
+    dpi=300, bbox_inches="tight",
 )
 plt.show()
