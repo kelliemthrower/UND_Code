@@ -41,7 +41,7 @@ if wspd["lon"].max() > 180:
 wspd = wspd.sortby(["lat", "lon"])
 
 # --- 3. Load & Filter Track Data ---
-track_file = next(track_dir.glob("*.csv"))
+track_file = next(track_dir.glob("AEW_tracks_post_processed_2010_MJJAS_May15_Sep30.nc"))
 df_tracks = pd.read_csv(track_file)
 df_tracks["time"] = pd.to_datetime(df_tracks["time"])
 df_tracks["lon"] = ((df_tracks["lon"] + 180) % 360) - 180
@@ -179,3 +179,41 @@ if frame_paths:
   print(f"Saved animation with {len(frame_paths)} frames.")
 else:
   print("No overlapping timestamps found between track and wind file.")
+
+'''
+# --- 4. Animation Loop ---
+frame_paths = []
+wind_times = pd.to_datetime(wspd["time"].values)
+
+for i, current_row in df_track.iterrows():
+  current_time = current_row["time"]
+  center_lon = float(current_row["lon"])
+  center_lat = float(current_row["lat"])
+  min_slp = float(current_row["slp"])
+
+  # Find closest wind time slice
+  closest_idx = np.abs(wind_times - current_time).argmin()
+  wind_slice = wspd.isel(time=closest_idx)
+
+  df_track_up_to_now = df_track[df_track["time"] <= current_time]
+  frame_path = output_dir / f"frame_{len(frame_paths):03d}.png"
+
+  plot_frame(
+      wind_slice,
+      df_track_up_to_now,
+      current_time,
+      center_lon,
+      center_lat,
+      min_slp,
+      frame_path,
+  )
+  frame_paths.append(frame_path)
+  print(f"Saved frame {len(frame_paths)}/{len(df_track)}: {frame_path}")
+
+# --- 5. Build GIF ---
+gif_path = f"centered_hurricane_track_{selected_track_id}.gif"
+with imageio.get_writer(gif_path, mode="I", duration=0.5) as writer:
+  for frame in frame_paths:
+    writer.append_data(imageio.imread(frame))
+
+print(f"Animation saved as: {gif_path}")'''
