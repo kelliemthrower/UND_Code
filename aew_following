@@ -18,7 +18,7 @@ output_dir.mkdir(parents=True, exist_ok=True)
 
 date_for_calling = "20100608"
 target_level = 700
-selected_track_id = 1  # Match dtype in your track file (int vs str)
+selected_track_id = 1
 
 # --- 2. Load & Prep Wind Data ---
 ds_u = xr.open_dataset(wind_dir / f"uzonal_isobaric_{date_for_calling}.nc")
@@ -40,17 +40,30 @@ if wspd["lon"].max() > 180:
   wspd = wspd.assign_coords(lon=(((wspd["lon"] + 180) % 360) - 180))
 wspd = wspd.sortby(["lat", "lon"])
 
-# --- 3. Load & Filter Track Data ---
-track_file = next(track_dir.glob("AEW_tracks_post_processed_2010_MJJAS_May15_Sep30.nc"))
-df_tracks = pd.read_csv(track_file)
-df_tracks["time"] = pd.to_datetime(df_tracks["time"])
-df_tracks["lon"] = ((df_tracks["lon"] + 180) % 360) - 180
+# --- 3. Load Single Track from NetCDF ---
+track_file = track_dir / "AEW_tracks_post_processed_2010_MJJAS_May15_Sep30.nc"
+ds_tracks = xr.open_dataset(track_file)
 
-df_wave = (
-    df_tracks[df_tracks["track_id"] == selected_track_id]
-    .sort_values("time")
-    .reset_index(drop=True)
+# Select the single track (change 'track' to 'system' or 'track_id' if your dim name differs)
+track_dim = next(
+    d for d in ds_tracks.dims if d in ("track", "system", "storm", "track_id")
 )
+ds_single = (
+    ds_tracks.sel({track_dim: selected_track_id})
+    if selected_track_id in ds_tracks[track_dim]
+    else ds_tracks.isel({track_dim: selected_track_id})
+)
+
+df_wave = ds_single.to_dataframe().reset_index()
+
+# Drop padded NaN rows (common in fixed-length NetCDF track arrays)
+df_wave = df_wave.dropna(subset=["lon", "lat"]).copy()
+df_wave["time"] = pd.to_datetime(df_wave["time"])
+df_wave["lon"] = ((df_wave["lon"] + 180) % 360) - 180
+df_wave = df_wave.sort_values("time").reset_index(drop=True)
+
+# Optional: inspect available columns if 'slp' has a different variable name in your .nc file
+# print("Track columns:", df_wave.columns.tolist())
 
 
 # --- 4. Plotting Function ---
@@ -60,7 +73,8 @@ def plot_frame(
     current_time,
     center_lon,
     center_lat,
-    min_slp,
+    intensity_val,
+    intensity_label,
     save_path,
 ):
   fig = plt.figure(figsize=(12, 12))
@@ -74,7 +88,6 @@ def plot_frame(
   ax.add_feature(cfeature.OCEAN, facecolor="aliceblue", zorder=0)
   ax.add_feature(cfeature.LAND, facecolor="white", zorder=0)
 
-  # 0-25 m/s highlights 700 hPa African Easterly Jet & AEW circulations clearly
   wind_2d.plot(
       ax=ax,
       x="lon",
@@ -93,7 +106,7 @@ def plot_frame(
   ax.add_feature(cfeature.BORDERS, linestyle=":", zorder=2)
   ax.gridlines(draw_labels=True, zorder=2)
 
-  # Plot AEW track path and past positions up to current time
+  # Plot single AEW track path up to current time
   ax.plot(
       df_track_up_to_now["lon"],
       df_track_up_to_now["lat"],
@@ -134,11 +147,10 @@ def plot_frame(
   max_wind = (
       np.round(float(storm_box.max()), 1) if storm_box.size > 0 else np.nan
   )
-  min_slp_hpa = np.round(min_slp / 100.0, 1)
 
   plt.title(
       f"AEW Track {selected_track_id} | {target_level} hPa Max Wind: {max_wind}"
-      f" m/s | Min SLP: {min_slp_hpa} hPa\n"
+      f" m/s | {intensity_label}: {intensity_val}\n"
       f"{current_time.strftime('%Y-%m-%d %H:%M')}",
       fontsize=14,
   )
@@ -150,70 +162,58 @@ def plot_frame(
 frame_paths = []
 wind_times = pd.to_datetime(wspd["time"].values)
 
-for idx, row in df_wave.iterrows():
-  t = row["time"]
+# Auto-detect SLP or vorticity variable in the track file
+if "slp" in df_wave.columns:
+  metric_col, metric_name, scale = "slp", "Min SLP (hPa)", 0.01
+elif "mslp" in df_wave.columns:
+  metric_col, metric_name, scale = "mslp", "Min SLP (hPa)", 0.01
+else:
+  # Fallback to first vorticity/curvature column if SLP isn't in the AEW file
+  metric_col = next(
+      (c for c in df_wave.columns if "vort" in c or "cv" in c), None
+  )
+  metric_name = metric_col if metric_col else "Metric"
+  scale = 1.0
 
-  if t not in wind_times:
+for i, current_row in df_wave.iterrows():
+  current_time = current_row["time"]
+
+  # Skip track points outside the loaded wind file's date range
+  if current_time < wind_times.min() or current_time > wind_times.max():
     continue
 
-  wind_2d = wspd.sel(time=t)
-  df_so_far = df_wave[df_wave["time"] <= t]
-  frame_file = output_dir / f"frame_{idx:04d}.png"
-
-  plot_frame(
-      wind_2d=wind_2d,
-      df_track_up_to_now=df_so_far,
-      current_time=t,
-      center_lon=row["lon"],
-      center_lat=row["lat"],
-      min_slp=row["slp"],
-      save_path=frame_file,
-  )
-  frame_paths.append(frame_file)
-
-if frame_paths:
-  images = [imageio.imread(fp) for fp in frame_paths]
-  imageio.mimsave(
-      f"aew_{selected_track_id}_{date_for_calling}.gif", images, fps=4
-  )
-  print(f"Saved animation with {len(frame_paths)} frames.")
-else:
-  print("No overlapping timestamps found between track and wind file.")
-
-'''
-# --- 4. Animation Loop ---
-frame_paths = []
-wind_times = pd.to_datetime(wspd["time"].values)
-
-for i, current_row in df_track.iterrows():
-  current_time = current_row["time"]
-  center_lon = float(current_row["lon"])
-  center_lat = float(current_row["lat"])
-  min_slp = float(current_row["slp"])
-
-  # Find closest wind time slice
+  # Match closest wind time slice
   closest_idx = np.abs(wind_times - current_time).argmin()
   wind_slice = wspd.isel(time=closest_idx)
 
-  df_track_up_to_now = df_track[df_track["time"] <= current_time]
+  df_track_up_to_now = df_wave[df_wave["time"] <= current_time]
   frame_path = output_dir / f"frame_{len(frame_paths):03d}.png"
 
+  val = (
+      np.round(float(current_row[metric_col]) * scale, 2)
+      if metric_col
+      else np.nan
+  )
+
   plot_frame(
-      wind_slice,
-      df_track_up_to_now,
-      current_time,
-      center_lon,
-      center_lat,
-      min_slp,
-      frame_path,
+      wind_2d=wind_slice,
+      df_track_up_to_now=df_track_up_to_now,
+      current_time=current_time,
+      center_lon=float(current_row["lon"]),
+      center_lat=float(current_row["lat"]),
+      intensity_val=val,
+      intensity_label=metric_name,
+      save_path=frame_path,
   )
   frame_paths.append(frame_path)
-  print(f"Saved frame {len(frame_paths)}/{len(df_track)}: {frame_path}")
+  print(f"Saved frame {len(frame_paths)}: {frame_path}")
 
-# --- 5. Build GIF ---
-gif_path = f"centered_hurricane_track_{selected_track_id}.gif"
-with imageio.get_writer(gif_path, mode="I", duration=0.5) as writer:
-  for frame in frame_paths:
-    writer.append_data(imageio.imread(frame))
-
-print(f"Animation saved as: {gif_path}")'''
+# --- 6. Build GIF ---
+if frame_paths:
+  gif_path = f"aew_track_{selected_track_id}_{date_for_calling}.gif"
+  with imageio.get_writer(gif_path, mode="I", duration=0.5) as writer:
+    for frame in frame_paths:
+      writer.append_data(imageio.imread(frame))
+  print(f"Animation saved as: {gif_path}")
+else:
+  print("No track points overlapped with the loaded wind timestamps.")
