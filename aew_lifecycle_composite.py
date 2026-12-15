@@ -133,24 +133,10 @@ for row, (MODEL, RESOLUTION) in enumerate(MODELS.items()):
     v_mean = []
 
     for phase in range(N_PHASES):
-
-        u = np.concatenate(
-            u_phase[phase],
-            axis=0
-        )
-
-        v = np.concatenate(
-            v_phase[phase],
-            axis=0
-        )
-
-        u_mean.append(
-            np.nanmean(u, axis=0)
-        )
-
-        v_mean.append(
-            np.nanmean(v, axis=0)
-        )
+        u = np.concatenate(u_phase[phase],axis=0)
+        v = np.concatenate(v_phase[phase],axis=0)
+        u_mean.append(np.nanmean(u, axis=0))
+        v_mean.append(np.nanmean(v, axis=0))
 
     #••••••••••••••••••••••••••••••••••
     # Grid
@@ -160,11 +146,7 @@ for row, (MODEL, RESOLUTION) in enumerate(MODELS.items()):
     x = ds0["x"].values
     y = ds0["y"].values
 
-    X, Y = np.meshgrid(
-        x,
-        y
-    )
-
+    X, Y = np.meshgrid(x, y)
     ds0.close()
 
     #••••••••••••••••••••••••••••••••••
@@ -174,10 +156,7 @@ for row, (MODEL, RESOLUTION) in enumerate(MODELS.items()):
 
         ax = axes[row, phase]
 
-        speed = np.sqrt(
-            u_mean[phase]**2 +
-            v_mean[phase]**2
-        )
+        speed = np.sqrt(u_mean[phase]**2 + v_mean[phase]**2)
 
         cf = ax.contourf(
             X,
@@ -227,52 +206,32 @@ for row, (MODEL, RESOLUTION) in enumerate(MODELS.items()):
             linewidth=0.8
         )
 
-        ax.axvline(
-            0,
-            color="k",
-            linewidth=0.8
-        )
-
-        ax.set_xlim(
-            x.min(),
-            x.max()
-        )
-
-        ax.set_ylim(
-            y.min(),
-            y.max()
-        )
-
-        ax.set_aspect(
-            "equal",
-            adjustable="box"
-        )
+        ax.axvline(0, color="k", linewidth=0.8)
+        ax.set_xlim(x.min(), x.max())
+        ax.set_ylim(y.min(), y.max())
+        ax.set_aspect("equal", adjustable="box")
 
         # Column titles
         if row == 0:
             ax.set_title(
                 titles[phase],
                 fontsize=14,
-                weight="bold"
-            )
+                weight="bold")
 
         # Row labels
         if phase == 0:
             ax.set_ylabel(
                 f"{MODEL}\nMeridional distance (deg)",
-                weight="bold"
-            )
+                weight="bold")
 
         # Bottom labels
         if row == len(MODELS)-1:
             ax.set_xlabel(
                 "Zonal distance (deg)",
-                weight="bold"
-            )
-
+                weight="bold")
 
 #••••••••••••••••••••••••••••••••••
-# COLORBAR
+# colorbar
 #••••••••••••••••••••••••••••••••••
 
 cbar = fig.colorbar(
@@ -280,14 +239,11 @@ cbar = fig.colorbar(
     ax=axes,
     orientation="vertical",
     shrink=0.9,
-    pad=0.02,
-)
+    pad=0.02)
 
 cbar.set_label(
     "700-hPa Wind Speed (m s$^{-1}$)",
-    fontsize=12,
-)
-
+    fontsize=12)
 
 #••••••••••••••••••••••••••••••••••
 # title
@@ -296,9 +252,7 @@ plt.suptitle(
     f"AEW Lifecycle Composite Structure "
     f"({YEARS.start}-{YEARS.stop-1})",
     fontsize=18,
-    weight="bold",
-)
-
+    weight="bold")
 
 #••••••••••••••••••••••••••••••••••
 # save
@@ -307,7 +261,6 @@ plt.savefig(
     f"aew_lifecycle_composite_all_models_"
     f"{YEARS.start}-{YEARS.stop-1}.png",
     dpi=300,
-    bbox_inches="tight",
-)
+    bbox_inches="tight")
 
 plt.show()
