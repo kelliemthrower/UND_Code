@@ -2,13 +2,13 @@ import os
 from pathlib import Path
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
-import imageio.v2 as imageio  # imageio.v2 avoids deprecation warnings
-from matplotlib.patches import Patch
+import imageio.v2 as imageio
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import xarray as xr
 
+# --- 1. Paths & Parameters ---
 track_dir = Path(
     "/glade/u/home/kthrower/code/MPAS/notebooks/test_qtrack_output/2010_MJJAS_May15_Sep30_1.0_deg/"
 )
@@ -18,16 +18,15 @@ output_dir.mkdir(parents=True, exist_ok=True)
 
 date_for_calling = "20100608"
 target_level = 700
-selected_track_id = "1"
+selected_track_id = 1  # Match dtype in your track file (int vs str)
 
+# --- 2. Load & Prep Wind Data ---
 ds_u = xr.open_dataset(wind_dir / f"uzonal_isobaric_{date_for_calling}.nc")
 ds_v = xr.open_dataset(wind_dir / f"umeridional_isobaric_{date_for_calling}.nc")
 
-# Select target pressure level (adjust dimension name if not 'level' or 'isobaricInhPa')
 u_level = ds_u["uzonal_isobaric"].sel(lev=target_level)
 v_level = ds_v["umeridional_isobaric"].sel(lev=target_level)
 
-# Compute 3D (time, lat, lon) wind speed DataArray
 wspd = xr.DataArray(
     np.hypot(u_level, v_level),
     coords=u_level.coords,
@@ -36,13 +35,25 @@ wspd = xr.DataArray(
     attrs={"units": u_level.attrs.get("units", "m/s")},
 )
 
-# Shift longitude from 0..360 to -180..180 once up front
+# Normalize lon to [-180, 180] and sort both lat and lon ascending
 if wspd["lon"].max() > 180:
-  wspd = wspd.assign_coords(lon=(((wspd["lon"] + 180) % 360) - 180)).sortby(
-      "lon"
-  )
+  wspd = wspd.assign_coords(lon=(((wspd["lon"] + 180) % 360) - 180))
+wspd = wspd.sortby(["lat", "lon"])
 
-# --- 3. Plotting Function ---
+# --- 3. Load & Filter Track Data ---
+track_file = next(track_dir.glob("*.csv"))
+df_tracks = pd.read_csv(track_file)
+df_tracks["time"] = pd.to_datetime(df_tracks["time"])
+df_tracks["lon"] = ((df_tracks["lon"] + 180) % 360) - 180
+
+df_wave = (
+    df_tracks[df_tracks["track_id"] == selected_track_id]
+    .sort_values("time")
+    .reset_index(drop=True)
+)
+
+
+# --- 4. Plotting Function ---
 def plot_frame(
     wind_2d,
     df_track_up_to_now,
@@ -60,64 +71,111 @@ def plot_frame(
   lat_min, lat_max = max(center_lat - 10, -80), min(center_lat + 10, 84)
   ax.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
 
-  # Background ocean/land underneath data (zorder=0)
   ax.add_feature(cfeature.OCEAN, facecolor="aliceblue", zorder=0)
   ax.add_feature(cfeature.LAND, facecolor="white", zorder=0)
 
-  # Plot wind speed (zorder=1)
+  # 0-25 m/s highlights 700 hPa African Easterly Jet & AEW circulations clearly
   wind_2d.plot(
       ax=ax,
       x="lon",
       y="lat",
       transform=ccrs.PlateCarree(),
-      cmap="viridis",  # Changed from undefined variable `gay`
-      cbar_kwargs={"label": f"Wind speed ({wind_2d.attrs.get('units', 'm/s')})"},
+      cmap="viridis",
+      cbar_kwargs={
+          "label": f"Wind speed ({wind_2d.attrs.get('units', 'm/s')})"
+      },
       vmin=0,
-      vmax=40,
+      vmax=25,
       zorder=1,
   )
 
-  # Map lines on top of data (zorder=2)
   ax.coastlines(zorder=2)
   ax.add_feature(cfeature.BORDERS, linestyle=":", zorder=2)
   ax.gridlines(draw_labels=True, zorder=2)
 
-  # Plot hurricane track up to current time (zorder=3)
-  for category, group in df_track_up_to_now.groupby("category"):
-    ax.scatter(
-        group["lon"],
-        group["lat"],
-        s=50,
-        edgecolor="k",
-        linewidth=0.7,
-        color=category_colors.get(category, "gray"),
-        transform=ccrs.PlateCarree(),
-        alpha=0.9,
-        zorder=3,
-    )
+  # Plot AEW track path and past positions up to current time
+  ax.plot(
+      df_track_up_to_now["lon"],
+      df_track_up_to_now["lat"],
+      color="white",
+      linewidth=2.0,
+      transform=ccrs.PlateCarree(),
+      zorder=3,
+  )
+  ax.scatter(
+      df_track_up_to_now["lon"],
+      df_track_up_to_now["lat"],
+      s=45,
+      facecolor="tomato",
+      edgecolor="black",
+      linewidth=0.7,
+      transform=ccrs.PlateCarree(),
+      alpha=0.9,
+      zorder=4,
+  )
 
-  handles = [
-      Patch(facecolor=color, edgecolor="k", label=cat)
-      for cat, color in category_colors.items()
-  ]
-  ax.legend(handles=handles, loc="lower left")
+  # Highlight current wave center
+  ax.scatter(
+      center_lon,
+      center_lat,
+      s=150,
+      marker="*",
+      facecolor="gold",
+      edgecolor="black",
+      linewidth=1.1,
+      transform=ccrs.PlateCarree(),
+      zorder=5,
+  )
 
-  # Calculate max wind specifically within the zoomed storm box
+  # Calculate max wind within the zoomed wave box
   storm_box = wind_2d.sel(
       lon=slice(lon_min, lon_max), lat=slice(lat_min, lat_max)
   )
   max_wind = (
-      np.round(float(storm_box.max()), 1)
-      if storm_box.size > 0
-      else np.nan
+      np.round(float(storm_box.max()), 1) if storm_box.size > 0 else np.nan
   )
   min_slp_hpa = np.round(min_slp / 100.0, 1)
 
   plt.title(
-      f"700 hPa Max Wind: {max_wind} m/s | Min Pressure: {min_slp_hpa} hPa\n"
+      f"AEW Track {selected_track_id} | {target_level} hPa Max Wind: {max_wind}"
+      f" m/s | Min SLP: {min_slp_hpa} hPa\n"
       f"{current_time.strftime('%Y-%m-%d %H:%M')}",
       fontsize=14,
   )
   plt.savefig(save_path, dpi=150, bbox_inches="tight")
   plt.close(fig)
-plt.show()
+
+
+# --- 5. Loop Over Timesteps & Build Animation ---
+frame_paths = []
+wind_times = pd.to_datetime(wspd["time"].values)
+
+for idx, row in df_wave.iterrows():
+  t = row["time"]
+
+  if t not in wind_times:
+    continue
+
+  wind_2d = wspd.sel(time=t)
+  df_so_far = df_wave[df_wave["time"] <= t]
+  frame_file = output_dir / f"frame_{idx:04d}.png"
+
+  plot_frame(
+      wind_2d=wind_2d,
+      df_track_up_to_now=df_so_far,
+      current_time=t,
+      center_lon=row["lon"],
+      center_lat=row["lat"],
+      min_slp=row["slp"],
+      save_path=frame_file,
+  )
+  frame_paths.append(frame_file)
+
+if frame_paths:
+  images = [imageio.imread(fp) for fp in frame_paths]
+  imageio.mimsave(
+      f"aew_{selected_track_id}_{date_for_calling}.gif", images, fps=4
+  )
+  print(f"Saved animation with {len(frame_paths)} frames.")
+else:
+  print("No overlapping timestamps found between track and wind file.")
