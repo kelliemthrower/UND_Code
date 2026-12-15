@@ -1,0 +1,197 @@
+from pathlib import Path
+from matplotlib.colors import LinearSegmentedColormap
+import matplotlib.pyplot as plt
+import numpy as np
+import xarray as xr
+
+# Colormap
+colors = [
+    "#000000",
+    "#613915",
+    "#FFAFC8",
+    "#FFFFFF",
+    "#74D7EE",
+    "#E40303",
+    "#FF8C00",
+    "#FFED00",
+    "#008026",
+    "#004DFF",
+    "#750787",
+]
+pride = LinearSegmentedColormap.from_list("my_custom_map", colors, N=256)
+
+# --- 1. MPAS Settings ---
+QTRACK_ROOT = Path("/glade/u/home/kthrower/code/MPAS/notebooks/test_qtrack_output")
+
+# Map display label -> run directory name under QTRACK_ROOT
+# Add additional MPAS resolutions/experiments here as needed
+RUNS = {
+    "MPAS 1.0°": "2010_MJJAS_May15_Sep30_1.0_deg",
+    # "MPAS 0.25°": "2010_MJJAS_May15_Sep30_0.25_deg",
+}
+
+N_PHASES = 3
+titles = ["Initial Stage", "Middle Stage", "Late Stage"]
+LEVELS = np.linspace(0, 12, 21)  # Increase upper bound (e.g. 15) if MPAS winds exceed 12 m/s
+
+fig, axes = plt.subplots(
+    len(RUNS),
+    N_PHASES,
+    figsize=(15, 4.5 * len(RUNS)),
+    constrained_layout=True,
+    squeeze=False,  # Keeps axes 2D even when len(RUNS) == 1
+)
+mappable = None
+
+# --- 2. Loop Over MPAS Runs ---
+for row, (LABEL, RUN_DIR) in enumerate(RUNS.items()):
+  print(f"\nProcessing {LABEL} ({RUN_DIR})")
+
+  wave_dir = QTRACK_ROOT / RUN_DIR / "AEW_wave_files"
+  wave_files = sorted(wave_dir.glob("wave_*.nc"))
+
+  if not wave_files:
+    print(f"No wave files found in {wave_dir}")
+    continue
+
+  print(f"{LABEL}: found {len(wave_files)} wave files")
+
+  u_sum, v_sum, valid_count = None, None, None
+  x, y = None, None
+  wave_total = 0
+
+  for f in wave_files:
+    with xr.open_dataset(f) as ds:
+      T = ds.sizes["time"]
+      if T < N_PHASES:
+        continue
+
+      # Auto-detect 700-hPa wind variable names in MPAS wave cutouts
+      if "u700" in ds and "v700" in ds:
+        u_da, v_da = ds["u700"], ds["v700"]
+      elif "uzonal_700" in ds and "umeridional_700" in ds:
+        u_da, v_da = ds["uzonal_700"], ds["umeridional_700"]
+      elif "uzonal_isobaric" in ds and "umeridional_isobaric" in ds:
+        u_da = ds["uzonal_isobaric"].sel(lev=700)
+        v_da = ds["umeridional_isobaric"].sel(lev=700)
+      else:
+        raise KeyError(
+            f"Could not find 700-hPa u/v variables in {f.name}. "
+            f"Available variables: {list(ds.data_vars)}"
+        )
+
+      # Initialize grid & running accumulators from first valid wave
+      if u_sum is None:
+        x_name = "x" if "x" in ds.coords else "lon"
+        y_name = "y" if "y" in ds.coords else "lat"
+        x = ds[x_name].values
+        y = ds[y_name].values
+        ny, nx = len(y), len(x)
+        u_sum = np.zeros((N_PHASES, ny, nx), dtype=np.float64)
+        v_sum = np.zeros((N_PHASES, ny, nx), dtype=np.float64)
+        valid_count = np.zeros((N_PHASES, ny, nx), dtype=np.int64)
+
+      edges = np.linspace(0, T, N_PHASES + 1).astype(int)
+
+      for phase in range(N_PHASES):
+        t0, t1 = edges[phase], edges[phase + 1]
+        if t1 <= t0:
+          continue
+
+        u_slice = u_da.isel(time=slice(t0, t1)).values
+        v_slice = v_da.isel(time=slice(t0, t1)).values
+
+        valid = ~np.isnan(u_slice) & ~np.isnan(v_slice)
+        u_sum[phase] += np.where(valid, u_slice, 0.0).sum(axis=0)
+        v_sum[phase] += np.where(valid, v_slice, 0.0).sum(axis=0)
+        valid_count[phase] += valid.sum(axis=0)
+
+      wave_total += 1
+
+  if u_sum is None or wave_total == 0:
+    print(f"No waves with >= {N_PHASES} timesteps for {LABEL}")
+    continue
+
+  with np.errstate(divide="ignore", invalid="ignore"):
+    u_mean = np.where(valid_count > 0, u_sum / valid_count, np.nan)
+    v_mean = np.where(valid_count > 0, v_sum / valid_count, np.nan)
+
+  x_uniform = np.linspace(x.min(), x.max(), len(x))
+  y_uniform = np.linspace(y.min(), y.max(), len(y))
+  X, Y = np.meshgrid(x_uniform, y_uniform)
+
+  # --- 3. Plot Lifecycle Phases ---
+  for phase in range(N_PHASES):
+    ax = axes[row, phase]
+    speed = np.hypot(u_mean[phase], v_mean[phase])
+
+    cf = ax.contourf(
+        X,
+        Y,
+        speed,
+        levels=LEVELS,
+        cmap=pride,
+        extend="max",
+    )
+    if mappable is None:
+      mappable = cf
+
+    ax.streamplot(
+        X,
+        Y,
+        u_mean[phase],
+        v_mean[phase],
+        color="white",
+        density=1.0,
+        linewidth=1.2,
+        arrowsize=1.2,
+    )
+
+    iy, ix = np.unravel_index(np.nanargmax(speed), speed.shape)
+    ax.scatter(
+        X[iy, ix],
+        Y[iy, ix],
+        marker="*",
+        s=200,
+        color="white",
+        edgecolor="black",
+        zorder=5,
+    )
+
+    ax.axhline(0, color="k", linewidth=0.8)
+    ax.axvline(0, color="k", linewidth=0.8)
+    ax.set_xlim(x.min(), x.max())
+    ax.set_ylim(y.min(), y.max())
+    ax.set_aspect("equal", adjustable="box")
+
+    if row == 0:
+      ax.set_title(titles[phase], fontsize=14, weight="bold")
+    if phase == 0:
+      ax.set_ylabel(
+          f"{LABEL} (N={wave_total})\nMeridional distance (deg)",
+          weight="bold",
+      )
+    if row == len(RUNS) - 1:
+      ax.set_xlabel("Zonal distance (deg)", weight="bold")
+
+cbar = fig.colorbar(
+    mappable,
+    ax=axes,
+    orientation="vertical",
+    shrink=0.9,
+    pad=0.02,
+)
+cbar.set_label("700-hPa Wind Speed (m s$^{-1}$)", fontsize=12)
+
+plt.suptitle(
+    "MPAS AEW Lifecycle Composite Structure (2010 MJJAS)",
+    fontsize=18,
+    weight="bold",
+)
+
+plt.savefig(
+    "mpas_aew_lifecycle_composite_2010_MJJAS.png",
+    dpi=300,
+    bbox_inches="tight",
+)
+plt.show()
